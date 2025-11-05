@@ -1,111 +1,104 @@
-import express from "express";
-import cors from "cors";
-import axios from "axios";
-import { shannz as cf } from "bycf";
+import express from 'express';
+import axios from 'axios';
+import dotenv from 'dotenv';
 
+dotenv.config();
 const app = express();
-app.use(cors());
-app.use(express.json());
+const PORT = process.env.PORT || 3000;
 
-const CREATOR = "Chamod Nimsara";
+// ==============================
+// 🔑 Spotify API Credentials
+// ==============================
+const client_id = 'f97b33bf590840f7ab31e7d372b1a1bf';
+const client_secret = 'd700cceafc7c4de483b2ec3850f97a6a';
 
-class Spotify {
-  async getAuth() {
-    const token = await cf.turnstileMin(
-      "https://spotidownloader.com/id",
-      "0x4AAAAAAA8QAiFfE5GuBRRS"
-    );
-
-    const { data } = await axios.post(
-      "https://api.spotidownloader.com/session",
-      { token },
+// ==============================
+// 🎵 Get Access Token
+// ==============================
+async function getAccessToken() {
+  try {
+    const response = await axios.post(
+      'https://accounts.spotify.com/api/token',
+      'grant_type=client_credentials',
       {
         headers: {
-          Origin: "https://spotidownloader.com",
-          Referer: "https://spotidownloader.com/",
-          "Content-Type": "application/json",
-          Accept: "application/json, text/plain, */*",
-          "User-Agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
-        },
+          'Authorization': 'Basic ' + Buffer.from(`${client_id}:${client_secret}`).toString('base64'),
+          'Content-Type': 'application/x-www-form-urlencoded'
+        }
       }
     );
-
-    return data?.token || data;
-  }
-
-  async download(url) {
-    const auth = await this.getAuth();
-    const location = await axios.get(
-      `https://linkconvert.spotidownloader.com/?link=${url}`,
-      {
-        headers: {
-          Origin: "https://spotidownloader.com",
-          Referer: "https://spotidownloader.com/",
-          "User-Agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
-        },
-      }
-    );
-
-    const urlLoc = location.data.location;
-    const id = urlLoc.match(/track\/([a-zA-Z0-9]+)/)?.[1];
-    if (!id) throw new Error("Failed to get track ID");
-
-    const { data } = await axios.post(
-      "https://api.spotidownloader.com/download",
-      { id },
-      {
-        headers: {
-          Authorization: `Bearer ${auth}`,
-          Origin: "https://spotidownloader.com",
-          Referer: "https://spotidownloader.com/",
-          "Content-Type": "application/json",
-          Accept: "application/json, text/plain, */*",
-          "User-Agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
-        },
-      }
-    );
-
-    return data;
+    return response.data.access_token;
+  } catch (error) {
+    console.error('Error getting token:', error.response?.data || error.message);
+    return null;
   }
 }
 
-app.get("/", (req, res) => {
-  res.send(`<h3>🎧 Spotify Downloader API by ${CREATOR}</h3>
-  <p>Use: /api/spotify?url=https://open.spotify.com/track/xxxxxx</p>`);
-});
-
-app.get("/api/spotify", async (req, res) => {
-  const url = req.query.url;
-  if (!url) {
-    return res.status(400).json({
-      success: false,
-      message: "Missing 'url' parameter",
-      creator: CREATOR,
-    });
-  }
+// ==============================
+// 🔍 Spotify Search Function
+// ==============================
+async function spotifySearch(query, limit = 5, offset = 0, market = 'US') {
+  const token = await getAccessToken();
+  if (!token) return { status: false, message: 'Failed to get Spotify token' };
 
   try {
-    const spoti = new Spotify();
-    const result = await spoti.download(url);
+    const url = `https://api.spotify.com/v1/search?limit=${limit}&offset=${offset}&q=${encodeURIComponent(query)}&type=track&market=${market}`;
+    const res = await axios.get(url, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
 
-    res.json({
-      success: true,
-      creator: CREATOR,
-      track: result?.metadata?.title || "Unknown",
-      artist: result?.metadata?.artist || "Unknown",
-      download: result?.audio || result,
+    const items = res.data.tracks.items;
+    if (!items.length) return { status: false, message: `${query} not found` };
+
+    const songs = items.map(track => {
+      const album = track.album;
+      return {
+        title: track.name,
+        artist: album.artists[0].name,
+        artist_url: album.artists[0].external_urls.spotify,
+        release_date: album.release_date,
+        popularity: track.popularity + '%',
+        duration: convertDuration(track.duration_ms),
+        image: album.images[0]?.url || '',
+        preview: track.preview_url,
+        spotify_url: track.external_urls.spotify
+      };
     });
-  } catch (err) {
-    res.status(500).json({
-      success: false,
-      creator: CREATOR,
-      error: err.message,
-    });
+
+    return {
+      status: true,
+      creator: 'Chamod Nimsara',
+      data: songs
+    };
+  } catch (error) {
+    console.error('Spotify search error:', error.response?.data || error.message);
+    return { status: false, error: error.message };
   }
+}
+
+// ==============================
+// 🕒 Duration Formatter
+// ==============================
+function convertDuration(ms) {
+  const min = Math.floor(ms / 60000);
+  const sec = Math.floor((ms % 60000) / 1000);
+  return `${min}:${sec < 10 ? '0' : ''}${sec}`;
+}
+
+// ==============================
+// 🌐 Express API Route
+// ==============================
+app.get('/spotify', async (req, res) => {
+  const query = req.query.query;
+  if (!query) return res.json({ status: false, message: 'Missing ?query=' });
+
+  const result = await spotifySearch(query);
+  res.json(result);
 });
 
-const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`✅ Spotify API running on port ${PORT}`));
+// ==============================
+// 🚀 Start Server
+// ==============================
+app.listen(PORT, () => {
+  console.log(`🎶 Spotify API running on http://localhost:${PORT}`);
+});
